@@ -1,0 +1,19 @@
+@startuml c4_context_to_be
+!include <C4/C4_Context>
+
+title Выгрузка прайс-листов B2B-клиентам (To Be, C4 Context)
+
+Person(client, "B2B-клиент", "Каждое утро получает персональный прайс-лист в CSV/XLS")
+Person(ops, "Дежурный инженер", "Получает оповещение, если выгрузка не прошла")
+
+System(shop, "Онлайн-магазин", "Микросервисы в Kubernetes. Каждый день в 06:00 K8s CronJob выгружает прайс-листы из PostgreSQL")
+System_Ext(storage, "Объектное хранилище", "S3 / GCS, файлы прайс-листов по клиентам")
+System_Ext(mail, "Почтовый сервис", "Рассылка писем клиентам и алертов")
+
+Rel(shop, storage, "Загружает CSV/XLS-файлы", "HTTPS")
+Rel(shop, mail, "Отправляет ссылки на прайс-листы и алерты", "SMTP / API")
+Rel(mail, client, "Письмо со ссылкой на прайс-лист", "Email")
+Rel(client, storage, "Скачивает прайс-лист по ссылке", "HTTPS")
+Rel(mail, ops, "Алерт о сбое выгрузки", "Email / Telegram")
+
+@enduml

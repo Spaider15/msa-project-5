@@ -1,0 +1,121 @@
+# Локальный POC: Apache Airflow 3 (LocalExecutor) + источник данных PostgreSQL + Mailpit (SMTP-заглушка).
+# Запуск:  docker compose up -d   ->  Airflow UI: http://localhost:8080 , почта: http://localhost:8025
+x-airflow-common: &airflow-common
+  image: apache/airflow:${AIRFLOW_VERSION:-3.3.2}
+  environment: &airflow-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-db/airflow
+    AIRFLOW__API_AUTH__JWT_SECRET: local-poc-jwt-secret-change-me
+    AIRFLOW__API__SECRET_KEY: local-poc-secret-change-me
+    # Только для локального POC: все пользователи UI - администраторы, без логина.
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "true"
+    # Подключения задаются переменными окружения (в облаке - через Secret Manager / Secrets Backend).
+    AIRFLOW_CONN_MARKETING_DB: >-
+      {"conn_type": "postgres", "host": "source-db", "port": 5432,
+       "login": "marketing", "password": "marketing", "schema": "marketing"}
+    AIRFLOW_CONN_SMTP_DEFAULT: >-
+      {"conn_type": "smtp", "host": "mailpit", "port": 1025,
+       "extra": {"disable_tls": true, "disable_ssl": true, "from_email": "airflow@marketing.local"}}
+    ALERT_EMAILS: marketing-team@marketing.local
+  volumes:
+    - ./dags:/opt/airflow/dags
+    - ./data:/opt/airflow/data
+    - airflow-logs:/opt/airflow/logs
+  depends_on: &airflow-depends
+    airflow-db:
+      condition: service_healthy
+    source-db:
+      condition: service_healthy
+    mailpit:
+      condition: service_started
+
+services:
+  airflow-db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - airflow-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 5s
+      retries: 10
+
+  # Источник данных маркетинга: заказы, платежи, пользователи (~1 млн заказов генерируется при старте).
+  source-db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: marketing
+      POSTGRES_PASSWORD: marketing
+      POSTGRES_DB: marketing
+    ports:
+      - "5433:5432"
+    volumes:
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+      - source-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "marketing"]
+      interval: 5s
+      retries: 30
+
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - "8025:8025"   # веб-интерфейс почтового ящика
+      - "1025:1025"   # SMTP
+
+  airflow-init:
+    <<: *airflow-common
+    entrypoint: /bin/bash
+    command: -c "airflow db migrate"
+    depends_on:
+      airflow-db:
+        condition: service_healthy
+
+  airflow-apiserver:
+    <<: *airflow-common
+    command: api-server
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/version"]
+      interval: 10s
+      retries: 10
+    depends_on:
+      <<: *airflow-depends
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    depends_on:
+      <<: *airflow-depends
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-dag-processor:
+    <<: *airflow-common
+    command: dag-processor
+    depends_on:
+      <<: *airflow-depends
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-triggerer:
+    <<: *airflow-common
+    command: triggerer
+    depends_on:
+      <<: *airflow-depends
+      airflow-init:
+        condition: service_completed_successfully
+
+volumes:
+  airflow-db:
+  airflow-logs:
+  source-db:

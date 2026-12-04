@@ -1,0 +1,25 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shipments-export-config
+  namespace: shipments-analytics
+data:
+  PGHOST: shipments-db
+  PGPORT: "5432"
+  EXPORT_TABLE: shipments
+  DATE_COLUMN: created_at
+  OUTPUT_DIR: /export
+  TZ: Asia/Almaty      # дата выгрузки в контейнере
+  PGTZ: Asia/Almaty    # таймзона сессии PostgreSQL: сутки считаются по Алматы, а не по UTC
+---
+# Хранилище выгрузок для аналитиков. В облаке вместо PVC - бакет S3/GCS.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: shipments-export
+  namespace: shipments-analytics
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi

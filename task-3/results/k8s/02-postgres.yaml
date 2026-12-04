@@ -1,0 +1,82 @@
+# Демонстрационная БД аналитики по перевозкам. В продакшене это существующая БД.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shipments-db-init
+  namespace: shipments-analytics
+data:
+  01_schema.sql: |
+    CREATE TABLE shipments (
+        shipment_id  BIGSERIAL PRIMARY KEY,
+        client_id    BIGINT      NOT NULL,
+        driver_id    BIGINT      NOT NULL,
+        vehicle_id   BIGINT      NOT NULL,
+        origin       TEXT        NOT NULL,
+        destination  TEXT        NOT NULL,
+        weight_kg    NUMERIC(10, 2) NOT NULL,
+        price        NUMERIC(12, 2) NOT NULL,
+        status       TEXT        NOT NULL,
+        created_at   TIMESTAMPTZ NOT NULL
+    );
+    CREATE INDEX ON shipments (created_at);
+
+    -- ~100 000 перевозок за сегодня и ~100 000 за вчера
+    INSERT INTO shipments (client_id, driver_id, vehicle_id, origin, destination,
+                           weight_kg, price, status, created_at)
+    SELECT 1 + g % 20000,
+           1 + g % 3000,
+           1 + g % 1500,
+           (ARRAY['Алматы','Астана','Шымкент','Караганда','Актобе'])[1 + g % 5],
+           (ARRAY['Атырау','Павлодар','Костанай','Тараз','Уральск'])[1 + g % 5],
+           round((100 + random() * 19900)::numeric, 2),
+           round((20000 + random() * 480000)::numeric, 2),
+           (ARRAY['created','in_transit','delivered','cancelled'])[1 + g % 4],
+           date_trunc('day', now()) - (g % 2) * interval '1 day' + (g % 86400) * interval '1 second'
+    FROM generate_series(1, 200000) AS g;
+    ANALYZE shipments;
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shipments-db
+  namespace: shipments-analytics
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: shipments-db }
+  template:
+    metadata:
+      labels: { app: shipments-db }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16
+          env:
+            - name: POSTGRES_USER
+              valueFrom: { secretKeyRef: { name: shipments-db, key: PGUSER } }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: shipments-db, key: PGPASSWORD } }
+            - name: POSTGRES_DB
+              valueFrom: { secretKeyRef: { name: shipments-db, key: PGDATABASE } }
+          ports:
+            - containerPort: 5432
+          readinessProbe:
+            exec: { command: ["pg_isready", "-U", "logistics"] }
+            periodSeconds: 5
+          volumeMounts:
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+      volumes:
+        - name: init
+          configMap: { name: shipments-db-init }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: shipments-db
+  namespace: shipments-analytics
+spec:
+  selector: { app: shipments-db }
+  ports:
+    - port: 5432
+      targetPort: 5432

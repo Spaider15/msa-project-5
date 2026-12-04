@@ -1,0 +1,44 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: shipments-export
+  namespace: shipments-analytics
+spec:
+  schedule: "0 20 * * *"          # каждый день ровно в 20:00
+  timeZone: "Asia/Almaty"         # расписание не зависит от таймзоны нод кластера
+  concurrencyPolicy: Forbid       # не запускать новую выгрузку, пока идёт предыдущая
+  startingDeadlineSeconds: 900    # если контроллер пропустил время, можно стартовать в течение 15 минут
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5
+  jobTemplate:
+    spec:
+      backoffLimit: 3             # до 3 повторов при ошибке
+      activeDeadlineSeconds: 3600 # выгрузка не должна идти дольше часа
+      ttlSecondsAfterFinished: 604800
+      template:
+        metadata:
+          labels:
+            app: shipments-export
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            fsGroup: 10001
+          containers:
+            - name: exporter
+              image: shipments-exporter:1.0.0
+              imagePullPolicy: IfNotPresent   # образ собирается прямо в Minikube
+              envFrom:
+                - configMapRef: { name: shipments-export-config }
+                - secretRef: { name: shipments-db }
+              resources:
+                requests: { cpu: 100m, memory: 64Mi }
+                limits: { cpu: 500m, memory: 256Mi }
+              volumeMounts:
+                - name: export
+                  mountPath: /export
+          volumes:
+            - name: export
+              persistentVolumeClaim:
+                claimName: shipments-export
