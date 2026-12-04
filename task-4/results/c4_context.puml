@@ -1,0 +1,20 @@
+@startuml c4_context
+!include <C4/C4_Context>
+
+title TradeWare: обработка отчётов об остатках (To Be, C4 Context)
+
+Person(worker, "Сотрудник склада", "Загружает CSV-отчёт об остатках и перемещениях")
+Person(manager, "Менеджер / партнёр", "Смотрит остатки и отчёты")
+Person(oncall, "Дежурный инженер", "Следит за обработкой, разбирает сбои")
+
+System(erp, "ERP TradeWare", "Монолит ERP + Report Batch Service на Spring Batch. Принимает отчёты, пакетно обновляет остатки, формирует отчётность")
+System_Ext(gcp, "Google Cloud", "Cloud Storage для файлов, Pub/Sub для очереди загрузок, Cloud SQL")
+System_Ext(warehouses, "Региональные склады и логистические партнёры", "Получают актуальные остатки и отчёты через API")
+
+Rel(worker, erp, "Загружает отчёт, получает статус обработки", "HTTPS")
+Rel(manager, erp, "Смотрит остатки и отчёты", "HTTPS")
+Rel(erp, gcp, "Хранит файлы, ставит загрузки в очередь, хранит данные", "GCS / Pub/Sub / SQL")
+Rel(warehouses, erp, "Запрашивают остатки и отчёты", "REST API")
+Rel(oncall, erp, "Мониторинг и разбор инцидентов", "Grafana / Kibana")
+
+@enduml

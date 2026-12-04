@@ -1,0 +1,72 @@
+@startuml c4_observability
+!include <C4/C4_Container>
+
+title TradeWare: обработка отчётов со Spring Batch + мониторинг, логирование, оповещение (C4 Container)
+
+Person(worker, "Сотрудник склада", "Загружает CSV-отчёт об остатках")
+Person(oncall, "Дежурный инженер", "Бэкенд / DevOps, получает алерты, разбирает инциденты")
+
+System_Boundary(gcp, "TradeWare, Google Cloud Platform") {
+    Container(spa, "ERP Web UI", "Angular, WebSockets", "Загрузка отчётов и статус обработки")
+    Container(monolith, "Монолит ERP", "Java 11, WildFly, JMX Exporter, JSON-логи", "Приём файла, остатки, отчёты")
+    ContainerQueue(pubsub, "Очередь загрузок", "Google Pub/Sub", "report-uploaded, dead-letter")
+
+    Container_Boundary(gke, "GKE") {
+        Container(batch, "Report Batch Service", "Spring Boot 3, Spring Batch 5, Micrometer, OpenTelemetry", "importStockReportJob. /actuator/prometheus, JSON-логи в stdout, трейсы")
+        Container(keda, "KEDA / HPA", "Kubernetes", "Масштабирует Report Batch Service по длине очереди и CPU")
+    }
+
+    ContainerDb(storage, "Файловое хранилище", "Google Cloud Storage", "CSV-отчёты")
+    ContainerDb(db, "БД номенклатуры, справочников, JobRepository", "PostgreSQL (Cloud SQL)", "Остатки, справочные данные, состояние Job")
+
+    Container_Boundary(obs, "Наблюдаемость (GKE, namespace observability)") {
+        Container(exporters, "Экспортёры", "postgres_exporter, stackdriver_exporter, kube-state-metrics, node_exporter", "Метрики БД, Pub/Sub, Kubernetes, VM")
+        Container(prometheus, "Prometheus", "Prometheus", "Сбор метрик (scrape), правила алертов, хранение 15 дней")
+        Container(alertmanager, "Alertmanager", "Prometheus Alertmanager", "Группировка, маршрутизация и подавление алертов")
+        Container(grafana, "Grafana", "Grafana", "Дашборды: загрузки и SLO, Spring Batch, ERP, PostgreSQL, Kubernetes")
+        Container(fluentbit, "Fluent Bit", "DaemonSet + агент на VM", "Сбор stdout подов и JSON-логов WildFly, буферизация")
+        ContainerDb(elastic, "Elasticsearch", "Elasticsearch (ECK)", "Логи, data streams, ILM 30 дней")
+        Container(kibana, "Kibana", "Kibana", "Поиск логов по uploadId / traceId, алерты по логам")
+        Container(otel, "OpenTelemetry Collector", "OTel Collector", "Приём трейсов OTLP")
+        Container(jaeger, "Jaeger", "Jaeger", "Хранение и просмотр трейсов")
+    }
+}
+
+System_Ext(notify, "Каналы оповещений", "Telegram / Slack, email, PagerDuty")
+
+Rel(worker, spa, "Загружает CSV", "HTTPS")
+Rel(spa, monolith, "REST API", "JSON/HTTPS")
+Rel(monolith, storage, "Сохраняет файл", "GCS API")
+Rel(monolith, pubsub, "ReportUploaded", "Pub/Sub API")
+Rel(pubsub, batch, "Запуск Job", "Pull")
+Rel(batch, storage, "Читает CSV", "GCS API")
+Rel(batch, db, "Chunk-запись, JobRepository", "JDBC")
+Rel(keda, pubsub, "Читает длину очереди", "")
+Rel(keda, batch, "Масштабирует", "")
+
+Rel(prometheus, batch, "Scrape /actuator/prometheus", "HTTP")
+Rel(prometheus, monolith, "Scrape JMX Exporter", "HTTP")
+Rel(prometheus, exporters, "Scrape", "HTTP")
+Rel(exporters, db, "Читает pg_stat_*", "SQL")
+Rel(exporters, pubsub, "Метрики подписки", "Cloud Monitoring API")
+Rel(prometheus, alertmanager, "Сработавшие алерты", "HTTP")
+Rel(grafana, prometheus, "PromQL", "HTTP")
+Rel(grafana, elastic, "Логи на дашбордах", "HTTP")
+Rel(grafana, jaeger, "Трейсы", "HTTP")
+
+Rel(fluentbit, batch, "Читает stdout подов", "")
+Rel(fluentbit, monolith, "Читает JSON-лог", "")
+Rel(fluentbit, elastic, "Отправляет логи", "HTTPS, bulk")
+Rel(kibana, elastic, "Поиск", "HTTP")
+Rel(kibana, alertmanager, "Алерты по логам", "Webhook")
+
+Rel(batch, otel, "Трейсы", "OTLP")
+Rel(monolith, otel, "Трейсы (OTel Java agent)", "OTLP")
+Rel(otel, jaeger, "Трейсы", "OTLP")
+
+Rel(alertmanager, notify, "Оповещения", "API / SMTP")
+Rel(notify, oncall, "Алерт", "")
+Rel(oncall, grafana, "Дашборды", "HTTPS")
+Rel(oncall, kibana, "Логи по uploadId / traceId", "HTTPS")
+
+@enduml

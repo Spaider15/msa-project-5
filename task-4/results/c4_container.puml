@@ -1,0 +1,43 @@
+@startuml c4_container
+!include <C4/C4_Container>
+
+title TradeWare: обработка отчётов об остатках со Spring Batch (C4 Container, To Be)
+
+Person(worker, "Сотрудник склада", "Загружает CSV-отчёт об остатках и перемещениях в конце смены")
+Person(manager, "Менеджер / партнёр", "Смотрит остатки и отчёты")
+
+System_Boundary(gcp, "TradeWare, Google Cloud Platform") {
+    Container(spa, "ERP Web UI", "Angular, WebSockets", "Загрузка отчётов, статус обработки, остатки")
+
+    Container(monolith, "Монолит ERP", "Java 11, WildFly (Compute Engine)", "Быстрая проверка формата, сохранение файла в GCS, запись о загрузке, публикация события. Остатки, перемещения, отчёты")
+
+    ContainerQueue(pubsub, "Очередь загрузок", "Google Pub/Sub", "Топик report-uploaded и dead-letter топик")
+
+    Container_Boundary(gke, "GKE") {
+        Container(batch, "Report Batch Service", "Java 17, Spring Boot 3, Spring Batch 5, N подов, HPA/KEDA", "importStockReportJob: validateStep, enrichStep, loadStep, notifyStep. Chunk-обработка, retry/skip, restart")
+        Container(cron, "Ночные отчёты", "Kubernetes CronJob", "Запускает Job формирования отчётности по расписанию")
+    }
+
+    ContainerDb(storage, "Файловое хранилище", "Google Cloud Storage", "Загруженные CSV-отчёты, файлы ошибок, сформированные отчёты")
+    ContainerDb(nomenclature, "БД номенклатуры", "PostgreSQL (Cloud SQL)", "Актуальные остатки, staging-таблицы загрузок, статусы загрузок")
+    ContainerDb(reference, "БД справочных данных", "PostgreSQL (Cloud SQL)", "Характеристики товаров, промоакции")
+    ContainerDb(jobrepo, "Spring Batch JobRepository", "PostgreSQL (Cloud SQL)", "Состояние Job/Step, параметры, точки рестарта")
+}
+
+Rel(worker, spa, "Загружает CSV, видит статус", "HTTPS")
+Rel(manager, spa, "Смотрит остатки и отчёты", "HTTPS")
+Rel(spa, monolith, "REST API, уведомления о статусе", "JSON/HTTPS, WebSocket")
+Rel(monolith, storage, "Сохраняет файл", "GCS API")
+Rel(monolith, nomenclature, "Создаёт запись о загрузке, читает остатки", "SQL")
+Rel(monolith, pubsub, "Публикует ReportUploaded", "Pub/Sub API")
+
+Rel(pubsub, batch, "Доставляет событие, запуск Job", "Pull-подписка")
+Rel(batch, storage, "Читает CSV потоком, пишет файл ошибок", "GCS API")
+Rel(batch, reference, "Читает справочник пачками", "SQL")
+Rel(batch, nomenclature, "Пакетная запись остатков (chunk), статус загрузки", "JDBC batch")
+Rel(batch, jobrepo, "Сохраняет состояние Job/Step", "JDBC")
+Rel(batch, pubsub, "Публикует ReportProcessed", "Pub/Sub API")
+Rel(pubsub, monolith, "ReportProcessed, уведомление пользователя", "Pull-подписка")
+Rel(cron, batch, "Запускает ночной Job отчётности", "REST / spring.batch.job.name")
+
+@enduml

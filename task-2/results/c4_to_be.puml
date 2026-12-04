@@ -1,0 +1,32 @@
+@startuml c4_to_be
+!include <C4/C4_Container>
+
+title Выгрузка прайс-листов B2B-клиентам (To Be, C4 Container)
+
+Person(client, "B2B-клиент", "Получает персональный прайс-лист каждое утро")
+Person(ops, "Дежурный инженер", "Получает алерты при сбое выгрузки")
+
+System_Boundary(shop, "Онлайн-магазин (Kubernetes, облако)") {
+    ContainerDb(db, "БД прайс-листов", "PostgreSQL", "products, categories, clients, client_prices")
+    Container(cron, "price-list-export", "Kubernetes CronJob, schedule 0 6 * * *", "Запускает Job каждое утро в 06:00, concurrencyPolicy: Forbid, backoffLimit: 3")
+    Container(exporter, "Экспортёр прайс-листов", "Контейнер (Python), под Job", "Один SQL-запрос с JOIN, формирует CSV/XLSX по каждому клиенту")
+    Container(notify, "Сервис уведомлений", "Микросервис", "Рассылает клиентам ссылки на прайс-листы")
+    Container(b2b, "B2B-кабинет", "Web-приложение", "Отдаёт прайс-листы по signed URL")
+    Container(mon, "Мониторинг", "Prometheus + kube-state-metrics + Alertmanager", "Статус Job, время последнего успешного запуска, алерты")
+    Container(logs, "Логирование", "Fluent Bit + Loki / ELK", "Сбор логов подов")
+}
+
+System_Ext(storage, "Объектное хранилище", "S3 / GCS: price-lists/<client>/<date>.csv")
+
+Rel(cron, exporter, "Создаёт Job и под", "Kubernetes API")
+Rel(exporter, db, "Читает данные (read-only)", "SQL/JDBC")
+Rel(exporter, storage, "Загружает файлы", "HTTPS")
+Rel(exporter, notify, "Сообщает о готовых файлах", "REST / событие")
+Rel(notify, client, "Письмо со ссылкой", "Email")
+Rel(client, b2b, "Скачивает прайс-лист", "HTTPS")
+Rel(b2b, storage, "Генерирует signed URL", "HTTPS")
+Rel(mon, cron, "Собирает статус Job", "kube-state-metrics")
+Rel(mon, ops, "Алерт при сбое", "Email / Telegram")
+Rel(logs, exporter, "Собирает stdout", "")
+
+@enduml
